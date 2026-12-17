@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shopzzy store setup</title>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--navy:#1d3d84;--blue:#3d86e0;--green:#1f9d5c;--red:#c63a2f;--bg:#f3f6fb;--line:#dde5f1;--ink:#0f1d36;--mute:#5d6b85}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:#e7edf6;color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif;display:flex;justify-content:center}
+.app{width:100%;max-width:480px;height:100%;display:flex;flex-direction:column;background:var(--bg);box-shadow:0 0 0 1px var(--line)}
+header{background:var(--navy);color:#fff;padding:12px 14px;display:flex;align-items:center;gap:10px}
+.av{width:36px;height:36px;border-radius:50%;background:#fff;color:var(--navy);display:grid;place-items:center;font:600 15px Poppins,sans-serif;flex:none}
+header b{font:600 15px Poppins,sans-serif;display:block}
+header small{color:#bcd0f2;font-size:12.5px}
+header button{margin-left:auto;background:none;border:1px solid #6f8fca;color:#dce7fb;border-radius:8px;padding:6px 10px;font:inherit;font-size:12.5px;cursor:pointer}
+.bar{height:4px;background:#13306b}.bar i{display:block;height:100%;width:0;background:#7fb3ff;transition:width .3s}
+#log{flex:1;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:8px}
+.b{max-width:85%;padding:9px 12px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.a{background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px;align-self:flex-start}
+.u{background:var(--blue);color:#fff;border-bottom-right-radius:4px;align-self:flex-end}
+.err{border-color:#f1c4bf;background:#fff4f3}
+.cs{display:flex;flex-wrap:wrap;gap:7px}
+.c{border:1px solid var(--blue);color:#1d5fb8;background:#fff;border-radius:99px;padding:8px 14px;font:500 14px Inter,sans-serif;cursor:pointer;min-height:38px}
+.c.on{background:var(--blue);color:#fff}
+.c:disabled{opacity:.45;cursor:default}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;align-self:stretch}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:7px 0;border-bottom:1px dashed #e3e9f3}
+.row span:first-child{color:var(--mute);flex:none;width:92px}
+.row span:nth-child(2){flex:1;text-align:right}
+.link{background:none;border:0;color:#1d5fb8;font:600 13px Inter,sans-serif;cursor:pointer;padding:4px}
+.link:disabled{color:#aab6c9}
+.logo{width:56px;height:56px;border-radius:14px;background:#f2a93b;color:#fff;display:grid;place-items:center;font:600 20px Poppins,sans-serif}
+.chk{display:flex;gap:9px;align-items:flex-start;margin:12px 0 10px;font-size:14px}
+.chk input{width:18px;height:18px;margin-top:2px}
+.go{width:100%;border:0;border-radius:10px;background:var(--green);color:#fff;font:600 15px Inter,sans-serif;padding:12px;cursor:pointer}
+.go:disabled{background:#9bc8b1;cursor:default}
+.storelink{font-weight:600;color:#1d5fb8;overflow-wrap:anywhere}
+form{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:#fff}
+form input[type=text],form input[type=tel],form input[type=email]{flex:1;border:1px solid var(--line);border-radius:22px;padding:10px 14px;font:16px Inter,sans-serif}
+form button,.up{border:0;border-radius:22px;background:var(--blue);color:#fff;font:600 14px Inter,sans-serif;padding:0 16px;cursor:pointer;min-height:44px;display:grid;place-items:center}
+.up{background:#fff;color:#1d5fb8;border:1px solid var(--blue)}
+form[hidden],[hidden]{display:none!important}
+:focus-visible{outline:3px solid #9cc4ff;outline-offset:2px}
+.dev{font-size:12.5px;color:var(--mute);align-self:center;background:#fff7e0;border:1px solid #f1dd9b;border-radius:8px;padding:4px 10px}
+</style>
+</head>
+<body>
+<div class="app">
+ <header>
+  <div class="av">Z</div>
+  <div><b>Zippy</b><small id="sub">Shopzzy store setup</small></div>
+  <button id="restart" type="button">Start over</button>
+ </header>
+ <div class="bar"><i id="prog"></i></div>
+ <main id="log" aria-live="polite"></main>
+ <form id="form" hidden>
+  <label class="up" id="upl" hidden>Photo<input type="file" id="file" accept="image/jpeg,image/png,image/webp" hidden></label>
+  <input id="inp" type="text" autocomplete="off" aria-label="Your answer">
+  <button>Send</button>
+ </form>
+</div>
+<script>
+{
+const log = document.getElementById('log'), form = document.getElementById('form'), inp = document.getElementById('inp'),
+  upl = document.getElementById('upl'), file = document.getElementById('file'), prog = document.getElementById('prog');
+const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } },
+  set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v) } catch {} } };
+let token = store.get('tok'), onSubmit = null, auth = {};
+// Opened as a file instead of from the server: talk to the local dev server.
+const BASE = location.protocol.startsWith('http') ? '' : 'http://127.0.0.1:8000';
+
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e };
+const add = node => { log.append(node); log.scrollTop = log.scrollHeight; return node };
+const bot = (text, err) => add(el('div', 'b a' + (err ? ' err' : ''), text));
+const me = text => add(el('div', 'b u', text));
+const freeze = () => log.querySelectorAll('button,input').forEach(b => b.disabled = true);
+
+function ask(type, placeholder, handler, upload) {
+  form.hidden = !handler && !upload; upl.hidden = !upload;
+  inp.hidden = !handler; inp.type = type; inp.placeholder = placeholder || 'Type your answer';
+  inp.inputMode = type === 'tel' || type === 'number' ? 'numeric' : 'text';
+  if (inp.type === 'number') inp.type = 'tel';
+  inp.value = ''; onSubmit = handler;
+  if (handler) inp.focus();
+}
+form.onsubmit = e => { e.preventDefault(); const v = inp.value.trim(); if (v && onSubmit) onSubmit(v) };
+
+function chips(list, onPick) {
+  const box = add(el('div', 'cs'));
+  list.forEach(c => { const b = el('button', 'c' + (c.selected ? ' on' : ''), c.label); b.type = 'button'; b.onclick = () => onPick(c, b); box.append(b) });
+  return box;
+}
+
+async function api(path, body, isForm) {
+  const opt = { method: body === undefined ? 'GET' : 'POST', headers: {} };
+  if (token) opt.headers.Authorization = 'Bearer ' + token;
+  if (isForm) opt.body = body; else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body) }
+  let r;
+  try { r = await fetch(BASE + path, opt) }
+  catch { bot("I can't reach the Shopzzy server. Check it's running, then try again.", true); throw 0 }
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && token) { token = null; store.set('tok', null); bot('Your session ended. Let\'s sign in again.', true); start(); throw 0 }
+  if (!r.ok) { bot(typeof data.detail === 'string' ? data.detail : 'Something went wrong. Please try again.', true); throw 0 }
+  return data;
+}
+const call = (...a) => api(...a).then(show).catch(() => {});
+
+// ---- sign-in (before there is a session) ----
+function start() {
+  bot("Namaste! I'm Zippy. I'll set up your Shopzzy store in a couple of minutes.");
+  askPhone();
+}
+function askPhone() {
+  bot("What's your mobile number?");
+  ask('tel', '10-digit mobile number', async v => {
+    me(v);
+    try { const r = await api('/auth/otp/send', { phone: v }); auth.phone = v; askOtp(r.dev_otp) } catch {}
+  });
+}
+function askOtp(dev) {
+  bot('Enter the 6-digit code we sent to ' + auth.phone + '.');
+  if (dev) add(el('div', 'dev', 'Dev mode: your code is ' + dev));
+  ask('tel', '6-digit code', async v => {
+    me('••••••');
+    try {
+      const r = await api('/auth/otp/verify', { phone: auth.phone, otp: v });
+      token = r.token; store.set('tok', token); show(r.turn);
+    } catch {}
+  });
+}
+
+// ---- the onboarding conversation ----
+function show(t) {
+  freeze();
+  prog.style.width = (t.store ? 100 : 100 * t.progress.done / Math.max(t.progress.total, 1)) + '%';
+  t.messages.forEach((m, i) => bot(m, t.error && i === 0));
+  if (t.card) card(t);
+  if (t.chips.length) {
+    const picked = new Set(t.chips.filter(c => c.selected).map(c => c.id));
+    const box = chips(t.chips, (c, b) => {
+      if (!t.multi) { me(c.label); call('/onboarding/reply', { chips: [c.id] }); return }
+      picked.has(c.id) ? picked.delete(c.id) : picked.add(c.id); b.classList.toggle('on');
+    });
+    if (t.multi) {
+      const ok = el('button', 'c on', 'Continue  →'); ok.type = 'button';
+      ok.onclick = () => { const ids = [...picked]; me(t.chips.filter(c => picked.has(c.id)).map(c => c.label).join(', ') || '—'); call('/onboarding/reply', ids.length ? { chips: ids } : { chips: ['none'] }) };
+      box.append(ok);
+    }
+  }
+  const text = { text: 'text', number: 'number', email: 'email', chips_or_text: 'text', text_or_upload: 'text', chips_or_upload: null };
+  const upload = /upload/.test(t.input || '');
+  const type = text[t.input];
+  ask(type || 'text', t.input === 'email' ? 'name@example.com' : t.multi ? 'Or type to search categories' : '',
+    type ? v => { me(v); call('/onboarding/reply', { text: v }) } : null, upload);
+  file.onchange = () => {
+    const f = file.files[0]; if (!f) return; file.value = '';
+    me('Photo: ' + f.name); const fd = new FormData(); fd.append('file', f);
+    call('/onboarding/uploads/' + (t.step === 'logo' ? 'logo' : 'product'), fd, true);
+  };
+}
+
+const LABELS = { full_name: 'Owner', store_name: 'Store', categories: 'Sells', address: 'Address', delivery: 'Delivery', email: 'Email', referral_code: 'Referral' };
+function card(t) {
+  const c = add(el('div', 'card')), d = t.card;
+  if (d.type === 'logo_preview') { c.append(el('div', 'logo', d.initials)); c.style.alignSelf = 'flex-start' }
+  if (d.type === 'store_link') { c.append(el('div', null, d.name), el('div', 'storelink', d.link)) }
+  if (d.type === 'review') {
+    d.rows.forEach(r => {
+      const row = el('div', 'row'), b = el('button', 'link', 'Edit'); b.type = 'button';
+      b.onclick = () => { me('Edit ' + LABELS[r.field].toLowerCase()); call('/onboarding/edit/' + r.edit_step, {}) };
+      row.append(el('span', null, LABELS[r.field]), el('span', null, r.value || '—'), b); c.append(row);
+    });
+    const lab = el('label', 'chk'), box = el('input'); box.type = 'checkbox';
+    lab.append(box, el('span', null, 'I accept the Shopzzy Terms & Conditions'));
+    const go = el('button', 'go', 'Create my store'); go.type = 'button'; go.disabled = true;
+    box.onchange = () => go.disabled = !box.checked;
+    go.onclick = () => { me('Create my store'); call('/onboarding/create-store', { accept_terms: true }) };
+    c.append(lab, go);
+  }
+}
+
+document.getElementById('restart').onclick = () => { token = null; store.set('tok', null); auth = {}; log.replaceChildren(); start() };
+token ? call('/onboarding') : start();
+}
+</script>
+</body>
+</html>
