@@ -1,100 +1,187 @@
-# Shopzzy seller onboarding agent
+# MyShopzzy Seller Onboarding Agent (`temp-chatbot`)
 
-A chat-style assistant ("Zippy") that sets up a new seller's Shopzzy store by asking one question at a time,
-replacing the current 4-step form wizard.
+A conversational seller onboarding assistant (**Zee**) that guides new merchants through setting up their MyShopzzy store one step at a time—replacing multi-screen form wizards with an interactive chat, live right-hand store preview, Terms & Conditions gate, and clean phone-keyed persistence.
 
-## The task
+> **Status:** Rule-based v1 prototype (no external AI/LLM dependency). Built with FastAPI, SQLite, atomic JSON persistence, and a zero-build single-file frontend (`backend/ui/index.html`).
 
-Shopzzy's current seller sign-up is a form wizard: OTP login, then Identity, Contact and Address screens, then a review
-screen, with the Terms & Conditions shown only after the store is created. Its problems:
+---
 
-- Consent to the Terms comes after the store already exists.
-- Sellers have to scan 40+ category chips to find theirs.
-- Fields aren't validated (names, pincodes, emails).
-- It ends on an empty dashboard with no next step.
+## Table of Contents
 
-The goal is a conversational onboarding that:
+1. [What Is Built](#what-is-built)
+2. [Project Structure](#project-structure)
+3. [Quick Start (Local Setup)](#quick-start-local-setup)
+4. [Environment Variables](#environment-variables)
+5. [Data Persistence & API Overview](#data-persistence--api-overview)
+6. [Running Tests](#running-tests)
+7. [Post-Install Improvements & Production Checklist](#post-install-improvements--production-checklist)
 
-- asks plain questions;
-- fills in what it can on its own (categories from a description, city and state from the pincode, a logo from initials);
-- checks each answer as it's given;
-- asks for the Terms before the store is created;
-- ends with a live store link and the first product added.
+---
 
-Split of work: **this repo is the backend** (plus a minimal chat UI for review). The production UI is built by another
-developer against the API described in [backend/README.md](backend/README.md). The target flow is drawn in the
-11-frame storyboard: [storyboard/index.html](storyboard/index.html).
+## What Is Built
 
-## What has been built
-
-A rule-based v1 with **no AI model**: fixed questions, keyword and fuzzy matching, and validation in code. It's
-predictable, cheap and testable, and the conversation logic is kept separate so an LLM can be added later.
-
-| Area | What it does |
+| Area | Details |
 |---|---|
-| Sign-in | Mobile number + 6-digit OTP. Codes are stored hashed, resending is limited to once every 30 s, and there are at most 5 wrong tries. Signing in again resumes where the seller left off. |
-| Conversation | Full name → what you sell → categories → store name → logo → pincode → (city/state if needed) → area → shop number → street → delivery mode → (radius) → email → referral → (code) → review. |
-| Smart defaults | Categories suggested from the seller's own words (up to 4). Store name ideas, and a nudge for weak names. City, state and area list from the pincode. Initials logo. Email typo fixes (`gmal.com` → `gmail.com`). Hinglish replies like "dono", "nahi". |
-| Pincode lookup | Tries the bundled GeoNames file (19,238 pincodes, offline) first, then answers cached from earlier lookups, then an online API. If all miss, it asks the seller for the city and state, so a lookup never blocks anyone. Corrects Telangana/Ladakh, which the free data predates. |
-| Review + Terms | A review card where every row has Edit (jumps back to that question, then returns to review). The store can't be created until the Terms are accepted. |
-| After creation | Store link, first product (name, photo, price with pack size), then a "what's next" checklist. |
-| Uploads | Logo and product photo. JPG, PNG or WebP only, checked by file contents, up to 5 MB. |
-| Chat UI | `backend/ui/index.html`: a single-file reference UI used for review, not the production UI. |
-| Tests | 18 pytest tests, including an end-to-end walkthrough of the storyboard. |
+| **Entry & Auth Flow** | Minimal start screen → 3D flip login card (**I'm a Seller** ↔ **I'm an Employee**) with `+91` mobile input, 6-digit OTP verification, 30s resend cooldown, max 5 wrong attempts, and `SHOPZZY_DEV=1` dev OTP pill. |
+| **Interactive Mascot (Zee)** | Reusable mascot mounted on the Login Card, `"Hey, I'm Zee"` Welcome Intro stage, and Onboarding Chat Widget with cursor-following eyes, typing/caret attention, and state reactions (`idle`, `watching`, `otp_sent`, `waiting`, `locked`, `verified`, `celebration`, `error`). |
+| **Conversational Onboarding** | Step-by-step flow: Full Name → What You Sell → Categories (1–4 multi-select + search across 37 bundled categories) → Store Name (suggestions + weak-name nudge + duplicate check) → Logo (auto monogram or JPG/PNG/WebP upload ≤ 5 MB) → Pincode Lookup → City/State fallback → Area chips → Door/Shop No. → Street/Landmark → Delivery Mode & Radius → Email (with typo fix like `gmal.com` → `gmail.com` or skip) → Referral Code. |
+| **Pincode Lookup** | Checks bundled GeoNames India CSV (`19,238` pincodes offline), then SQLite cache, then `zippopotam.us` online fallback, with manual City/State fallback if offline/unknown. Corrects Telangana and Ladakh state mappings. |
+| **Right-Hand Preview, Terms & Dashboard** | Live Store Preview updates every turn. Reaching `review` renders the full summary with per-row **Edit** buttons in the right-hand Preview Pane, followed by a dedicated **Terms & Conditions** acceptance gate (`accept_terms: true`) before creating the store and showing the Live Store Dashboard. |
+| **Instant Reset ("Start Over")** | `POST /onboarding/reset` wipes that phone's saved fields and uploaded images (`backend/seller_data/images/<phone>/`) atomically while keeping the user logged in at step 1 (`full_name`), protected against stale in-flight requests via `reset_epoch`. |
 
-Stack: Python, FastAPI, SQLite, rapidfuzz. English only (Hindi was removed; any other language falls back to English).
+---
 
-### Run it locally
+## Project Structure
 
+```text
+Shopzzy_Agent/
+├── README.md                         # You are here
+├── Assests/                          # Raw mascot sheet & reference animations
+├── storyboard/                       # 11-frame reference design storyboard
+└── backend/
+    ├── README.md                     # Detailed HTTP API & Turn contract reference
+    ├── requirements.txt              # FastAPI, Uvicorn, RapidFuzz, httpx, pytest
+    ├── scripts/
+    │   └── import_geonames.py        # Script to refresh app/data/pincodes.csv from GeoNames IN.txt
+    ├── app/
+    │   ├── main.py                   # FastAPI endpoints, upload validation, static UI mount
+    │   ├── flow.py                   # Conversation state machine & step definitions
+    │   ├── rules.py                  # Phone, name, category fuzzy match, store name, email & price rules
+    │   ├── pincode.py                # Local CSV + SQLite cache + online pincode lookup
+    │   ├── db.py                     # Atomic sellers.json CRUD + SQLite runtime/OTP/token store
+    │   ├── shopzzy.py                # Integration stub (replace with real Shopzzy SMS & Store APIs)
+    │   ├── data/
+    │   │   ├── categories.json       # 37 category definitions + keywords
+    │   │   └── pincodes.csv          # Offline India pincode dataset (GeoNames CC BY 4.0)
+    │   └── text/
+    │       └── en.json               # All assistant prompts, chips, and error messages
+    ├── tests/                        # Pytest suite (API walkthrough, CRUD/reset, pincode, rules)
+    └── ui/
+        ├── index.html                # Complete single-file frontend UI
+        ├── favicon.ico               # Browser tab icon
+        ├── myshopzzy-logo.png        # Brand logo
+        └── zzy-bot.png               # Extracted mascot asset
+```
+
+---
+
+## Quick Start (Local Setup)
+
+### Prerequisites
+- Python **3.11+** (tested on Python 3.12)
+- Node.js (optional, only if you want to syntax-check inline `<script>` blocks in `backend/ui/index.html`)
+
+### 1. Create virtual environment & install dependencies
+
+**Windows (PowerShell):**
 ```powershell
 cd backend
-py -3.14 -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:SHOPZZY_DEV = "1"   # shows the OTP on screen instead of sending SMS
+```
+
+**macOS / Linux:**
+```bash
+cd backend
+python3 -m venv .venv
+./.venv/bin/pip install -r requirements.txt
+```
+
+### 2. Run the server (Dev Mode)
+
+> **Important:** You **must** set `SHOPZZY_DEV=1` in the same terminal session before starting `uvicorn`. Without it, `POST /auth/otp/send` intentionally returns `503 Service Unavailable` because no real SMS provider is connected yet (and retrying within 30s triggers `429 Too Many Requests`).
+
+**Windows (PowerShell):**
+```powershell
+cd backend
+$env:SHOPZZY_DEV = "1"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000/ for the chat and http://127.0.0.1:8000/docs for the API. Run tests with
-`.\.venv\Scripts\python.exe -m pytest`.
-
-## What still needs to be done
-
-### Needed before launch
-
-1. **Connect Shopzzy's real services.** `backend/app/shopzzy.py` is the only file that talks to "Shopzzy", and today it
-   writes to the local database instead:
-   - `send_otp` / `verify_otp`: use Shopzzy's SMS/OTP service (Firebase Auth per Shopzzy's T&C). Without
-     `SHOPZZY_DEV=1`, sending fails on purpose.
-   - `create_store`: call Shopzzy's store-creation API and return the link it gives back. **The current store link is a
-     placeholder** (`https://shopzzy-placeholder.invalid/<slug>`) and doesn't open.
-   - `store_name_taken`: check against Shopzzy's real stores, not just the ones made here.
-   - `create_product`: call Shopzzy's product API.
-2. **Real category list.** Replace `backend/app/data/categories.json` with Shopzzy's list and extend the keywords.
-3. **Terms & Conditions link.** The review card's Terms checkbox should link to the real T&C page. Store the accepted
-   version along with the time, which is already saved.
-4. **Production setup:** move from SQLite to PostgreSQL and from local uploads to cloud storage (Firebase Storage)
-   before running more than one server. Set `SHOPZZY_SECRET` and narrow `SHOPZZY_CORS`. Never set `SHOPZZY_DEV` in
-   production.
-5. **Data credit.** Pincode data is GeoNames (CC BY 4.0): add "Pincode data © GeoNames" to a public page.
-6. **Production UI** by the UI developer, built against the API contract in [backend/README.md](backend/README.md).
-
-### Worth adding next
-
-- **Address autofill with Google Places**, which Shopzzy already uses, alongside the pincode lookup.
-- **More languages**: copy `backend/app/text/en.json` and translate it (Hindi, Telugu, ...). The UI's own labels
-  would need translating too.
-- **An LLM layer** for free-text understanding (messy answers, several fields in one message), keeping the current
-  rules as validation and as a fallback.
-- **GST / PAN and bank details** for payouts (Razorpay), if Shopzzy needs them at sign-up.
-- **Analytics**: where sellers drop off, which steps produce the most errors.
-- **Session expiry** for tokens (they currently last until the next sign-in) and rate limits per IP.
-
-## Repo layout
-
+**macOS / Linux:**
+```bash
+cd backend
+SHOPZZY_DEV=1 ./.venv/bin/uvicorn app.main:app --reload
 ```
-backend/        FastAPI app, tests, reference chat UI   (details: backend/README.md)
-  app/flow.py       the conversation steps
-  app/shopzzy.py    the only file to change when connecting Shopzzy's real APIs
-  app/text/en.json  all wording
-storyboard/     the 11-frame target design
+
+### 3. Open the App
+- **Onboarding UI:** http://127.0.0.1:8000/ (in dev mode, the OTP code is shown directly inside the login card)
+- **Interactive API Docs (Swagger):** http://127.0.0.1:8000/docs
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `SHOPZZY_DEV` | unset | Set to `1` locally to return `dev_otp` in `/auth/otp/send` and log OTPs instead of sending SMS. **Never set in production.** |
+| `SHOPZZY_DB` | `shopzzy.db` | SQLite file storing OTP hashes, bearer token hashes, runtime session state, and pincode cache. |
+| `SHOPZZY_DATA` | `seller_data` | Base directory for `sellers.json` and `images/`. |
+| `SHOPZZY_ONBOARDING_STORE` | `seller_data/sellers.json` | Atomic JSON file keyed by normalized 10-digit phone number. |
+| `SHOPZZY_UPLOADS` | `seller_data/images` | Directory for uploaded logo images (`<phone>/logo_*.{jpg,png,webp}`). |
+| `SHOPZZY_SECRET` | `dev` | Salt used to hash OTP codes. **Must be replaced with a strong random secret in production.** |
+| `SHOPZZY_CORS` | `*` | Comma-separated allowed CORS origins. Restrict to your production domain(s). |
+| `SHOPZZY_STORE_BASE_URL` | `https://shopzzy-placeholder.invalid/` | Placeholder base URL for generated store links until connected to Shopzzy's real store API. |
+| `SHOPZZY_PINCODES` | `app/data/pincodes.csv` | Local offline pincode CSV (`pincode,city,state,area`). |
+| `SHOPZZY_PINCODE_API` | `https://api.zippopotam.us/in/{pin}` | Online pincode fallback URL; set to empty string `""` for offline-only mode. |
+
+---
+
+## Data Persistence & API Overview
+
+- **Clean Seller Store (`backend/seller_data/sellers.json`):** Keyed by normalized 10-digit `phone`, storing only clean seller fields (`full_name`, `store_name`, `store_slug`, `store_link`, `sells`, `categories`, `logo_url`, `address`, `delivery`, `email`, `referral_code`, `terms_accepted`, `status`, `updated_at`). Skipped/null fields and internal state-machine keys are omitted.
+- **Runtime State (`backend/shopzzy.db`):** Stores OTP hashes, active bearer token hashes, `answered`/`pending`/`areas`/`lang`/`reset_epoch`, and cached online pincode lookups.
+- **Full API Contract:** See [backend/README.md](backend/README.md) for exact request/response payloads for:
+  - `POST /auth/otp/send` & `POST /auth/otp/verify`
+  - `GET /onboarding`, `POST /onboarding/reply`, `POST /onboarding/edit/{step}`
+  - `POST /onboarding/uploads/logo`, `POST /onboarding/create-store`, `POST /onboarding/reset`
+
+---
+
+## Running Tests
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m pytest
 ```
+
+To verify there are no syntax errors in the frontend inline scripts:
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -c "import re, subprocess, os; html = open('ui/index.html', encoding='utf-8').read(); scripts = re.findall(r'<script>(.*?)</script>', html, re.S); open('_check.js','w',encoding='utf-8').write('\n;\n'.join(scripts)); r = subprocess.run(['node','--check','_check.js']); os.remove('_check.js'); raise SystemExit(r.returncode)"
+```
+
+---
+
+## Post-Install Improvements & Production Checklist
+
+If you are the next developer picking up this codebase, complete the following items before deploying to production:
+
+### Must-Do Before Production Launch
+1. **Connect Real Shopzzy Backend Services (`backend/app/shopzzy.py`):**
+   - `send_otp` / `verify_otp`: Replace the local `otps` table + dev logger with Shopzzy's real SMS / Firebase Auth OTP service.
+   - `create_store`: Call Shopzzy's real store-creation API and return the actual live storefront URL instead of `https://shopzzy-placeholder.invalid/<slug>`.
+   - `store_name_taken`: Query Shopzzy's production store directory instead of only checking local `sellers.json`.
+2. **Replace Placeholder Storage with Production Databases & Object Storage:**
+   - Migrate `backend/app/db.py` from `sellers.json` + SQLite (`shopzzy.db`) to **PostgreSQL** (or Firestore/MySQL) so multi-worker/multi-instance deployments share state safely.
+   - Move local image uploads (`backend/seller_data/images/`) to **S3 / Cloud Storage / Firebase Storage** and serve via CDN.
+3. **Update Categories & Keywords (`backend/app/data/categories.json`):**
+   - Replace the 37 starter categories with Shopzzy's official catalog taxonomy and expand multilingual/Hinglish matching keywords.
+4. **Wire Real Terms & Conditions + Legal Credit:**
+   - Link the checkbox in `backend/ui/index.html` (`#preview-terms-section`) to Shopzzy's live Terms & Conditions URL and persist the accepted Terms version alongside `terms_accepted_at`.
+   - Include `"Pincode data © GeoNames"` attribution on a public page (required by GeoNames CC BY 4.0).
+5. **Security & Environment Hardening:**
+   - Set a cryptographically random `SHOPZZY_SECRET`.
+   - Narrow `SHOPZZY_CORS` to exact production frontend origins.
+   - Ensure `SHOPZZY_DEV` is unset in production.
+   - Add per-IP rate limiting on `/auth/otp/send` and `/auth/otp/verify` and add bearer token expiration (`TTL` / refresh flow) in `db.py`.
+
+### Recommended Feature Improvements
+- **Complete the "I'm an Employee" Auth Flow:** Currently, the Employee face on the 3D flip card in `backend/ui/index.html` displays a "coming soon" notice. Wire it to staff authentication endpoints when ready.
+- **Implement Post-Creation "Coming Soon" Actions:** Wire `Choose a design`, `Pick a plan`, `Add products`, and `Update store logo` in the Live Store Dashboard to real dashboard routes/API endpoints.
+- **Google Places Address Autocomplete:** Combine Google Places autocomplete with the existing offline GeoNames pincode lookup for faster street/landmark entry.
+- **Multi-Language Support:** Duplicate and translate `backend/app/text/en.json` (e.g., `hi.json`, `te.json`) and localize the UI labels in `backend/ui/index.html`.
+- **LLM / Hybrid NLU Layer:** Keep `rules.py` for deterministic validation, and optionally add an LLM parser in `flow.py` to extract multiple fields from a single free-form seller message.
+- **KYC & Payout Onboarding:** Add optional/required GSTIN, PAN, and bank account verification steps if needed at signup.
+- **Drop-off & Error Analytics:** Track per-step conversion, validation error counts, and reset frequency.
+- **Frontend Modularization:** If the UI grows beyond onboarding, split `backend/ui/index.html` into a structured Vite/React/TypeScript project while keeping the same FastAPI API contract.

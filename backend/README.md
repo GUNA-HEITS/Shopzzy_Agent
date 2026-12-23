@@ -16,8 +16,10 @@ Chat UI: http://127.0.0.1:8000/ (in dev mode it shows the OTP on screen). Intera
 | Env var | Default | Meaning |
 |---|---|---|
 | `SHOPZZY_DEV` | unset | `1` logs OTPs instead of sending SMS. Without it, sending fails until an SMS provider is connected. |
-| `SHOPZZY_DB` | `shopzzy.db` | SQLite file |
-| `SHOPZZY_UPLOADS` | `uploads` | Folder for uploaded images |
+| `SHOPZZY_DB` | `shopzzy.db` | SQLite file (tokens, OTPs, pincode cache) |
+| `SHOPZZY_DATA` | `seller_data` | Base directory for `sellers.json` and `images/` |
+| `SHOPZZY_ONBOARDING_STORE` | `seller_data/sellers.json` | Atomic JSON persistence file keyed by phone number |
+| `SHOPZZY_UPLOADS` | `seller_data/images` | Folder for uploaded images |
 | `SHOPZZY_SECRET` | `dev` | Salt for OTP hashes. Set a long random value in production. |
 | `SHOPZZY_CORS` | `*` | Allowed UI origins, comma-separated |
 | `SHOPZZY_STORE_BASE_URL` | `https://shopzzy-placeholder.invalid/` | Prefix for store links. A placeholder that never opens: no real store page exists until `create_store` calls Shopzzy's API. |
@@ -63,14 +65,15 @@ Other calls:
 |---|---|
 | `GET /onboarding` | Reload the current turn (page refresh) |
 | `POST /onboarding/edit/{edit_step}` | "Edit" on a review row: jumps back to that question. Answering it returns to review. |
-| `POST /onboarding/uploads/logo` or `/product` (multipart `file`) | Logo at the logo step; product photo at the first-product step. JPG, PNG or WebP, up to 5 MB. |
+| `POST /onboarding/uploads/logo` (multipart `file`) | Logo at the logo step. JPG, PNG or WebP, up to 5 MB. |
 | `POST /onboarding/create-store` `{"accept_terms": true}` | The review screen's button. Refused without `accept_terms`. |
+| `POST /onboarding/reset` | Clears all onboarding answers, uploaded files, and created store state for the authenticated phone while staying signed in; returns a fresh turn at step 1 (`full_name`). |
 
 Errors: `401` sign in again, `409` action not allowed at this point, `413`/`415` bad upload, `422` bad input, `429` OTP asked too soon.
 
 ## Steps
 
-full name → what you sell → categories → store name → logo → pincode → (city, or city and state, if the lookup didn't find them) → (area, picked from the pincode's areas) → shop number → street and area → delivery mode → (radius, only for delivery) → email → referral → (code, only if referred) → **review + Terms** → store created → first product → price → done.
+full name → what you sell → categories → store name → logo → pincode → (city, or city and state, if the lookup didn't find them) → (area, picked from the pincode's areas) → shop number → street and area → delivery mode → (radius, only for delivery) → email → referral → (code, only if referred) → **review + Terms** → store created → done.
 
 To change the wording or add a language, edit or copy `app/text/en.json`. Missing keys fall back to English.
 

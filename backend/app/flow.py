@@ -317,37 +317,6 @@ def handle_review(s, r):
     raise Again("terms_required")  # the store is only created through the create-store endpoint
 
 
-def ask_product(s):
-    return {"messages": [t(s, "ask_product")], "input": "text_or_upload", "chips": [chip(s, "later")]}
-
-
-def handle_product(s, r):
-    val = (r.get("chips") or [None])[0] or text_of(r)
-    if val == "later" or rules.read_choice(val, ["no"]):
-        s["fields"]["product"] = None
-        s["answered"].append("product_price")
-        return
-    if len(val) < 2:
-        raise Again("too_short_field")
-    s["fields"]["product"] = {"name": val}
-
-
-def ask_price(s):
-    return {"messages": [t(s, "ask_price")]}
-
-
-def handle_price(s, r):
-    parsed = rules.parse_price(text_of(r))
-    if not parsed:
-        raise Again("bad_price")
-    p = s["fields"]["product"]
-    p["price"], p["pack_size"] = parsed
-    if s["fields"].get("product_photo"):
-        p["photo"] = s["fields"]["product_photo"]
-    shopzzy.create_product(s["store"]["slug"], p)
-    return [t(s, "product_added", name=p["name"], price=f"{p['price']:g}")]
-
-
 def ask_done(s):
     todo = ([] if s["fields"].get("logo") else ["add_logo"]) + ["design", "subscription", "more_products"]
     return {"messages": [t(s, "all_set")], "input": None, "chips": [chip(s, c) for c in todo],
@@ -381,8 +350,6 @@ STEPS = [
     Step("referral_code", ask_referral_code, handle_referral_code,
          when=lambda s: not s["store"] and s["fields"].get("referred")),
     Step("review", ask_review, handle_review, setup=False),
-    Step("product_name", ask_product, handle_product, when=after_store, setup=False),
-    Step("product_price", ask_price, handle_price, when=after_store, setup=False),
     Step("done", ask_done, handle_done, when=after_store, setup=False),
 ]
 BY_KEY = {st.key: st for st in STEPS}
@@ -407,11 +374,15 @@ def turn(s: dict, acks: list[str] | None = None, err: str | None = None) -> dict
     st = current(s)
     a = st.ask(s)
     msgs = ([err] if err else a["messages"][:1]) + a["messages"][1:]
-    setup = [x for x in STEPS if x.setup and x.when(s)]
-    done = sum(x.key in s["answered"] for x in setup)
+    if s["store"]:
+        answered_setup = [x for x in STEPS if x.setup and x.key in s["answered"]]
+        done_count, total_count = len(answered_setup), len(answered_setup)
+    else:
+        setup = [x for x in STEPS if x.setup and x.when(s)]
+        done_count, total_count = sum(x.key in s["answered"] for x in setup), len(setup)
     return {"step": st.key, "messages": (acks or []) + msgs, "chips": a.get("chips", []), "multi": a.get("multi", False),
             "card": a.get("card"), "input": a.get("input", "text"), "error": bool(err),
-            "progress": {"done": done, "total": len(setup)},
+            "progress": {"done": done_count, "total": total_count},
             "fields": s["fields"], "store": s["store"]}
 
 
@@ -440,8 +411,6 @@ def set_upload(s: dict, kind: str, url: str) -> dict:
         s["fields"]["logo"] = {"type": "upload", "url": url}
         if "logo" not in s["answered"] and "store_name" in s["answered"]:
             s["answered"].append("logo")
-    elif kind == "product" and current(s).key == "product_name":
-        s["fields"]["product_photo"] = url
     else:
         raise ValueError("upload not expected now")
     return turn(s)

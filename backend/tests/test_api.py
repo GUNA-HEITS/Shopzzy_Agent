@@ -61,13 +61,9 @@ def test_storyboard_walkthrough(client, login):
     t = client.post("/onboarding/create-store", json={"accept_terms": False}, headers=h).json()
     assert t["step"] == "review" and t["store"] is None
     t = client.post("/onboarding/create-store", json={"accept_terms": True}, headers=h).json()
-    assert t["store"]["link"].endswith("amma-homemade-pickles") and t["step"] == "product_name"
-    assert client.post("/onboarding/edit/store_name", headers=h).status_code == 409
-
-    t = say(text="Mango Pickle")
-    t = say(text="180 for 500 g")
-    assert t["step"] == "done" and t["fields"]["product"]["price"] == 180
+    assert t["store"]["link"].endswith("amma-homemade-pickles") and t["step"] == "done"
     assert t["card"]["type"] == "store_link"
+    assert client.post("/onboarding/edit/store_name", headers=h).status_code == 409
 
 
 def test_resume_and_referral_link(client, login):
@@ -144,3 +140,109 @@ def test_otp_guards(client):
         assert client.post("/auth/otp/verify", json={"phone": "9000000004", "otp": "000000"}).status_code == 401
     # Locked after 5 wrong tries, even with the right code.
     assert client.post("/auth/otp/verify", json={"phone": "9000000004", "otp": "123456"}).status_code == 401
+
+
+def test_crud_and_reset_keyed_by_phone(client, login):
+    from app import db, shopzzy
+    from app.main import UPLOAD_DIR
+
+    # (a) Create & Read: initialize clean human-readable entry under normalized phone key on OTP verify
+    h, _ = login(phone="9000000007")
+    store_after_login = db.read_store()
+    assert "9000000007" in store_after_login
+    entry = store_after_login["9000000007"]
+    assert set(entry.keys()) == {"phone", "status", "updated_at"}
+    assert entry["phone"] == "9000000007" and entry["status"] == "in_progress"
+    for forbidden in ("meta", "profile", "assets", "lang", "reset_epoch", "reset_at", "created_at", "logo_url", "email"):
+        assert forbidden not in entry
+
+    say = lambda **b: client.post("/onboarding/reply", json=b, headers=h).json()
+    for b in ({"text": "Meera Nair"}, {"text": "spices"}, {"chips": ["food"]}, {"text": "Meera Spices"}):
+        say(**b)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 10
+    up = client.post("/onboarding/uploads/logo", files={"file": ("logo.png", png)}, headers=h)
+    assert up.status_code == 200
+    logo_url = up.json()["fields"]["logo"]["url"]
+    logo_file = UPLOAD_DIR / logo_url.removeprefix("/uploads/")
+    assert logo_file.is_file() and logo_file.parent.name == "9000000007"
+
+    entry_mid = db.read_store()["9000000007"]
+    assert entry_mid["full_name"] == "Meera Nair"
+    assert entry_mid["logo_url"] == logo_url
+    assert entry_mid["status"] == "in_progress"
+    assert db.store_file().name == "sellers.json"
+    assert db.images_dir().name == "images"
+
+    # (c) Start Over mid-chat wipes saved data/uploads while keeping the same phone key and session logged in
+    mid_reset = client.post("/onboarding/reset", headers=h)
+    assert mid_reset.status_code == 200
+    assert mid_reset.json()["step"] == "full_name"
+    assert not logo_file.exists() and not logo_file.parent.exists()
+    store_mid_reset = db.read_store()
+    assert list(store_mid_reset.keys()).count("9000000007") == 1
+    assert set(store_mid_reset["9000000007"].keys()) == {"phone", "status", "updated_at"}
+    assert store_mid_reset["9000000007"]["status"] == "in_progress"
+    assert client.get("/onboarding", headers=h).json()["step"] == "full_name"
+
+    # Rapid idempotent Start Over + stale in-flight session protection
+    stale_s = db.load_session_by_phone("9000000007")[0]
+    rapid_reset = client.post("/onboarding/reset", headers=h)
+    assert rapid_reset.status_code == 200 and rapid_reset.json()["step"] == "full_name"
+    try:
+        db.save_session({**stale_s, "fields": {"full_name": "Stale Ghost"}})
+        assert False, "Expected StaleSessionError"
+    except db.StaleSessionError:
+        pass
+    assert client.get("/onboarding", headers=h).json()["fields"] == {}
+
+    # Complete onboarding through review (skipping email & referral -> omitted from sellers.json)
+    for b in ({"text": "Meera Nair"}, {"text": "spices"}, {"chips": ["food"]}, {"text": "Meera Spices"},
+              {"chips": ["use_initials"]}, {"text": "490006"}, {"chips": ["Maroda Bhilai"]}, {"text": "12"},
+              {"text": "Main Rd"}, {"chips": ["delivery"]}, {"chips": ["5"]}, {"chips": ["skip"]}, {"chips": ["no"]}):
+        t = say(**b)
+    assert t["step"] == "review"
+
+    entry_review = db.read_store()["9000000007"]
+    assert "email" not in entry_review and "referral_code" not in entry_review and "logo_url" not in entry_review
+    assert entry_review["address"] == {
+        "door": "12",
+        "street": "Main Rd",
+        "area": "Maroda Bhilai",
+        "city": "Durg",
+        "state": "Chhattisgarh",
+        "pincode": "490006",
+    }
+    assert entry_review["delivery"] == {"mode": "delivery", "radius_km": "5"}
+
+    # (b) Update via Edit: updates only that field inside existing phone key and returns to review cleanly
+    assert client.post("/onboarding/edit/full_name", headers=h).json()["step"] == "full_name"
+    updated_turn = say(text="Meera Krishnan")
+    assert updated_turn["step"] == "review"
+    assert updated_turn["fields"]["full_name"] == "Meera Krishnan"
+    entry_edited = db.read_store()["9000000007"]
+    assert entry_edited["full_name"] == "Meera Krishnan"
+    assert entry_edited["store_name"] == "Meera Spices"
+    assert list(db.read_store().keys()).count("9000000007") == 1
+
+    # (d) Create store -> clean live record, then Start Over after completion wipes cleanly
+    done_turn = client.post("/onboarding/create-store", json={"accept_terms": True}, headers=h).json()
+    assert done_turn["step"] == "done" and done_turn["store"]["name"] == "Meera Spices"
+    entry_done = db.read_store()["9000000007"]
+    assert entry_done["status"] == "live"
+    assert entry_done["terms_accepted"] is True
+    assert entry_done["store_slug"] == "meera-spices"
+    assert entry_done["store_link"].endswith("/meera-spices")
+    for forbidden in ("meta", "profile", "assets", "lang", "reset_epoch", "reset_at", "created_at", "name_key", "referred"):
+        assert forbidden not in entry_done
+
+    post_complete_reset = client.post("/onboarding/reset", headers=h)
+    assert post_complete_reset.status_code == 200
+    fresh = post_complete_reset.json()
+    assert fresh["step"] == "full_name" and fresh["progress"]["done"] == 0
+    assert fresh["fields"] == {} and fresh["store"] is None
+
+    entry_after = db.read_store()["9000000007"]
+    assert set(entry_after.keys()) == {"phone", "status", "updated_at"}
+    assert entry_after["status"] == "in_progress"
+    assert client.get("/onboarding", headers=h).json()["step"] == "full_name"
+    assert not shopzzy.store_name_taken("Meera Spices", "9000000008")

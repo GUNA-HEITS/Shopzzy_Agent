@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import secrets
-import sqlite3
 import time
 
 from . import db, rules
@@ -57,33 +56,39 @@ def _name_key(name: str) -> str:
 
 
 def store_name_taken(name: str, phone: str) -> bool:
-    with db.conn() as c:
-        row = c.execute("select phone from stores where name_key = ?", (_name_key(name),)).fetchone()
-    return bool(row) and row["phone"] != phone
+    key = _name_key(name)
+    norm_phone = db.normalize_phone(phone)
+    found = db.find_store(lambda st: _name_key(st.get("store_name", "")) == key)
+    return bool(found) and found[0] != norm_phone
 
 
 def create_store(phone: str, fields: dict) -> dict:
-    """Idempotent per phone: a retried request returns the store already made."""
-    with db.conn() as c:
-        row = c.execute("select data from stores where phone = ?", (phone,)).fetchone()
-        if row:
-            d = json.loads(row["data"])
-            return {k: d[k] for k in ("slug", "link", "name")}
+    """Idempotent per phone: a retried request returns the store already made. Saved in ``sellers.json``."""
+    norm_phone = db.normalize_phone(phone)
+    key = _name_key(fields["store_name"])
+    with db.onboarding_store() as data:
+        mine = data.get(norm_phone) or {}
+        if mine.get("status") == "live" and mine.get("store_slug"):
+            return {"slug": mine["store_slug"], "link": mine["store_link"], "name": mine["store_name"]}
+        if any(
+            e.get("status") == "live" and _name_key(e.get("store_name", "")) == key and p != norm_phone
+            for p, e in data.items()
+        ):
+            raise ValueError("name_taken")
+        slugs = {e["store_slug"] for e in data.values() if e.get("store_slug")}
         base = slug = rules.slugify(fields["store_name"]) or "store"
         n = 1
-        while c.execute("select 1 from stores where slug = ?", (slug,)).fetchone():
+        while slug in slugs:
             n += 1
             slug = f"{base}-{n}"
         store = {"slug": slug, "link": STORE_BASE_URL + slug, "name": fields["store_name"]}
-        try:
-            c.execute("insert into stores values (?, ?, ?, ?, ?)",
-                      (slug, _name_key(fields["store_name"]), phone, json.dumps({**store, "fields": fields}), time.time()))
-        except sqlite3.IntegrityError:  # name taken between the check and now
-            raise ValueError("name_taken")
+        entry = data.setdefault(norm_phone, {"phone": norm_phone})
+        entry.update({
+            "phone": norm_phone,
+            "store_name": store["name"],
+            "store_slug": store["slug"],
+            "store_link": store["link"],
+            "status": "live",
+            "updated_at": db._now(),
+        })
     return store
-
-
-def create_product(store_slug: str, product: dict) -> None:
-    with db.conn() as c:
-        c.execute("insert into products (store_slug, data, created_at) values (?, ?, ?)",
-                  (store_slug, json.dumps(product), time.time()))

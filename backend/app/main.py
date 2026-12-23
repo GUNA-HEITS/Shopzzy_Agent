@@ -14,7 +14,7 @@ from . import db, flow, pincode, rules, shopzzy
 
 pincode.local()  # load the ~19k pincodes (about 1.5 s) at startup, not on a seller's first lookup
 
-UPLOAD_DIR = Path(os.environ.get("SHOPZZY_UPLOADS", "uploads"))
+UPLOAD_DIR = db.images_dir()  # seller_data/images/<phone>/...
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD = 5 * 1024 * 1024
 IMAGE_MAGIC = {b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
@@ -59,14 +59,18 @@ def phone_or_422(raw: str) -> str:
 
 
 def session(authorization: str = Header()) -> dict:
-    s = db.load_session(_hash(authorization.removeprefix("Bearer ").strip()))
-    if not s:
+    phone = db.phone_for_token(_hash(authorization.removeprefix("Bearer ").strip()))
+    if not phone:
         raise HTTPException(401, "Session expired, sign in again")
-    return s
+    found = db.load_session_by_phone(phone)
+    return found[0] if found else flow.new_session(phone)
 
 
 def done(s: dict, turn: dict) -> dict:
-    db.save_session(s)
+    try:
+        db.save_session(s)
+    except db.StaleSessionError as e:
+        raise HTTPException(409, str(e))
     return turn
 
 
@@ -92,30 +96,37 @@ def otp_verify(body: OtpVerify):
     if body.language in flow.TEXT:
         s["lang"] = body.language
     token = secrets.token_urlsafe(32)
+    initial_turn = flow.turn(s)
     db.save_session(s, _hash(token))  # signing in again replaces the old token
-    return {"token": token, "turn": flow.turn(s)}
+    return {"token": token, "turn": initial_turn}
 
 
 @app.get("/onboarding")
 def get_turn(s: dict = Depends(session)):
-    return flow.turn(s)
+    turn = flow.turn(s)
+    with db._lock:
+        if db.normalize_phone(s["phone"]) not in db.read_store():
+            done(s, turn)
+    return turn
 
 
 @app.post("/onboarding/reply")
 def post_reply(body: Reply, s: dict = Depends(session)):
     if not body.text and not body.chips:
         raise HTTPException(422, "Send text or chips")
-    return done(s, flow.reply(s, body.model_dump()))
+    with db._lock:
+        return done(s, flow.reply(s, body.model_dump()))
 
 
 @app.post("/onboarding/edit/{step}")
 def post_edit(step: str, s: dict = Depends(session)):
-    try:
-        return done(s, flow.edit(s, step))
-    except KeyError:
-        raise HTTPException(404, "Unknown step")
-    except ValueError:
-        raise HTTPException(409, "This answer can't be changed now")
+    with db._lock:
+        try:
+            return done(s, flow.edit(s, step))
+        except KeyError:
+            raise HTTPException(404, "Unknown step")
+        except ValueError:
+            raise HTTPException(409, "This answer can't be changed now")
 
 
 @app.post("/onboarding/uploads/{kind}")
@@ -128,18 +139,42 @@ async def post_upload(kind: Literal["logo", "product"], file: UploadFile, s: dic
         ext = "webp"
     if not ext:
         raise HTTPException(415, "Upload a JPG, PNG or WebP image")
-    name = f"{secrets.token_hex(16)}.{ext}"
-    (UPLOAD_DIR / name).write_bytes(data)
-    try:
-        return done(s, flow.set_upload(s, kind, f"/uploads/{name}"))
-    except ValueError:
-        (UPLOAD_DIR / name).unlink()
-        raise HTTPException(409, "Not expecting this upload right now")
+    name = f"{kind}_{secrets.token_hex(8)}.{ext}"
+    folder = UPLOAD_DIR / s["phone"]
+    with db._lock:
+        fresh = db.load_session_by_phone(s["phone"])
+        if fresh and int(fresh[0].get("reset_epoch", 0)) > int(s.get("reset_epoch", 0)):
+            raise HTTPException(409, "Onboarding session was reset while request was in flight")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+        try:
+            turn = flow.set_upload(s, kind, f"/uploads/{s['phone']}/{name}")
+            return done(s, turn)
+        except ValueError:
+            (folder / name).unlink(missing_ok=True)
+            raise HTTPException(409, "Not expecting this upload right now")
+        except HTTPException:
+            (folder / name).unlink(missing_ok=True)
+            raise
 
 
 @app.post("/onboarding/create-store")
 def post_create_store(body: CreateStore, s: dict = Depends(session)):
-    return done(s, flow.create_store(s, body.accept_terms))
+    with db._lock:
+        fresh = db.load_session_by_phone(s["phone"])
+        if fresh and int(fresh[0].get("reset_epoch", 0)) > int(s.get("reset_epoch", 0)):
+            raise HTTPException(409, "Onboarding session was reset while request was in flight")
+        return done(s, flow.create_store(s, body.accept_terms))
+
+
+@app.post("/onboarding/reset")
+def post_reset(s: dict = Depends(session)):
+    """Start Over: wipe saved seller fields and images under the phone key
+    while preserving the phone key and keeping the seller signed in at step 1."""
+    fresh_session = flow.new_session(s["phone"], s.get("lang", "en"))
+    fresh_turn = flow.turn(fresh_session)
+    db.reset_onboarding(s["phone"], fresh_session)
+    return fresh_turn
 
 
 # The minimal chat UI, served last so it never shadows an API route.

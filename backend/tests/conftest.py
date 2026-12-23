@@ -4,8 +4,12 @@ import tempfile
 import pytest
 
 _tmp = tempfile.mkdtemp()
-os.environ.update(SHOPZZY_DB=os.path.join(_tmp, "test.db"), SHOPZZY_UPLOADS=os.path.join(_tmp, "uploads"), SHOPZZY_DEV="1",
-                  SHOPZZY_PINCODE_API="")  # tests never call the internet; online lookups are faked where needed
+os.environ.update(
+    SHOPZZY_DB=os.path.join(_tmp, "test.db"),
+    SHOPZZY_DATA=os.path.join(_tmp, "seller_data"),
+    SHOPZZY_DEV="1",
+    SHOPZZY_PINCODE_API="",
+)  # tests never call the internet; online lookups are faked where needed
 
 from fastapi.testclient import TestClient  # noqa: E402
 
