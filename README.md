@@ -185,3 +185,5 @@ If you are the next developer picking up this codebase, complete the following i
 - **KYC & Payout Onboarding:** Add optional/required GSTIN, PAN, and bank account verification steps if needed at signup.
 - **Drop-off & Error Analytics:** Track per-step conversion, validation error counts, and reset frequency.
 - **Frontend Modularization:** If the UI grows beyond onboarding, split `backend/ui/index.html` into a structured Vite/React/TypeScript project while keeping the same FastAPI API contract.
+#   t e m p - c h a t b o t  
+ 
